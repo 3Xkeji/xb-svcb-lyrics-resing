@@ -1,0 +1,3 @@
+numpy>=1.26
+pyworld==0.3.5
+edge-tts>=7.0

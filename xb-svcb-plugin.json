@@ -1,0 +1,100 @@
+{
+  "id": "com.xbsvcb.lyrics-resing",
+  "name": "改词重唱",
+  "version": "2.2.0",
+  "description": "在翻唱成品上逐行改词、对齐时间轴，再把新词按原旋律唱一遍，可选调用作品对应的模型重唱并混伴奏。自带可视化编辑页（三语、文件浏览、实时进度）。创作者：3X科技 · DeepSeek（AI 协作）。",
+  "author": "3X科技 · DeepSeek（AI 协作）",
+  "runtime": "hybrid",
+  "python": {
+    "entry": "plugin.py",
+    "requirements": "requirements.txt"
+  },
+  "frontend": {
+    "entry": "dist/frontend/index.html"
+  },
+  "permissions": [
+    "python.execute",
+    "filesystem.plugin",
+    "filesystem.data",
+    "process",
+    "network"
+  ],
+  "pages": [
+    {
+      "id": "studio",
+      "title": "改词重唱",
+      "description": "读取 LRC 时间轴后逐行改词，实时校验每句时长，再按原旋律唱出来；填了模型就调用 XB-SVCB 重唱并混伴奏。",
+      "fields": [],
+      "actions": []
+    }
+  ],
+  "actions": [
+    {
+      "id": "state",
+      "label": "读取状态",
+      "type": "python",
+      "handler": "state"
+    },
+    {
+      "id": "import",
+      "label": "导入 LRC",
+      "type": "python",
+      "handler": "import_lyrics"
+    },
+    {
+      "id": "models",
+      "label": "刷新模型",
+      "type": "python",
+      "handler": "models"
+    },
+    {
+      "id": "plan",
+      "label": "检查时间轴",
+      "type": "python",
+      "handler": "plan"
+    },
+    {
+      "id": "probe",
+      "label": "环境自检",
+      "type": "python",
+      "handler": "probe"
+    },
+    {
+      "id": "start",
+      "label": "开始改词重唱",
+      "type": "python",
+      "handler": "start"
+    },
+    {
+      "id": "status",
+      "label": "查看进度",
+      "type": "python",
+      "handler": "status"
+    },
+    {
+      "id": "cancel",
+      "label": "取消任务",
+      "type": "python",
+      "handler": "cancel"
+    },
+    {
+      "id": "reveal",
+      "label": "打开输出目录",
+      "type": "python",
+      "handler": "reveal"
+    },
+    {
+      "id": "browse",
+      "label": "浏览文件",
+      "type": "python",
+      "handler": "browse"
+    },
+    {
+      "id": "copyin",
+      "label": "复制文件",
+      "type": "python",
+      "handler": "copyin"
+    }
+  ],
+  "workflow": {}
+}
