@@ -11,6 +11,9 @@ XB-SVCB 的 HTTP API 让该模型重推理，最后可选和伴奏混合。
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -19,6 +22,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime
 from pathlib import Path
@@ -404,6 +408,32 @@ def _lang(values: dict[str, Any] | None, ctx: PluginContext) -> str:
     ctx.config["lang"] = lang
     return lang
 
+
+# ---------------------------------------------------- 内置播放器 文案
+
+_MSG_PLAYER: dict[str, dict[str, str]] = {
+    "zh": {
+        "player.missing": "这个文件不存在：{path}",
+        "player.bad_ext": "只能试听音频文件（wav / mp3 / flac 等）。",
+        "player.no_server": "本地播放服务没有启动成功：{error}",
+        "player.too_big": "文件太大（{mb} MB），不适合在插件里试听。",
+    },
+    "en": {
+        "player.missing": "File not found: {path}",
+        "player.bad_ext": "Only audio files (wav / mp3 / flac …) can be previewed.",
+        "player.no_server": "The local playback service did not start: {error}",
+        "player.too_big": "File is too large ({mb} MB) for in-plugin preview.",
+    },
+    "ja": {
+        "player.missing": "ファイルが見つかりません：{path}",
+        "player.bad_ext": "試聴できるのは音声ファイル（wav / mp3 / flac など）のみです。",
+        "player.no_server": "ローカル再生サービスを起動できませんでした：{error}",
+        "player.too_big": "ファイルが大きすぎます（{mb} MB）。プラグイン内の試聴には向いていません。",
+    },
+}
+
+for _player_lang, _player_table in _MSG_PLAYER.items():
+    _MSG.setdefault(_player_lang, {}).update(_player_table)
 
 def _t(lang: str, key: str, **kw: Any) -> str:
     table = _MSG.get(lang) or _MSG["zh"]
@@ -2414,3 +2444,126 @@ def copyin(ctx: PluginContext, values: dict[str, Any]) -> dict[str, Any]:
     except OSError as exc:
         raise RuntimeError(_t(lang, "copyin.failed", error=str(exc))) from exc
     return {"path": str(target.resolve()), "source": str(source), "size": target.stat().st_size}
+
+
+# ===================================================== 内置播放器（本地媒体服务）
+
+AUDIO_SUFFIXES = {".wav", ".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wma", ".aif", ".aiff"}
+MEDIA_CACHE: dict[str, Any] = {"port": 0}
+PLAYER_TTL = 6 * 3600
+PLAYER_MAX_MB = 1024
+
+
+def _media_state_path(ctx: PluginContext) -> Path:
+    return ctx.data_dir / "media.json"
+
+
+def _media_secret_path(ctx: PluginContext) -> Path:
+    return ctx.data_dir / "media.secret"
+
+
+def _media_alive(port: int) -> bool:
+    if not port:
+        return False
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=2.0) as response:
+            return response.status == 200
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _ensure_media_server(ctx: PluginContext, lang: str) -> int:
+    state: dict[str, Any] = {}
+    try:
+        state = json.loads(_media_state_path(ctx).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        state = {}
+    port = int(state.get("port") or MEDIA_CACHE.get("port") or 0)
+    if port and _media_alive(port):
+        MEDIA_CACHE["port"] = port
+        return port
+    script = ctx.plugin_dir / "media_server.py"
+    if not script.is_file():
+        raise RuntimeError(_t(lang, "player.no_server", error="media_server.py missing"))
+    port_file = _media_state_path(ctx)
+    try:
+        port_file.unlink()
+    except OSError:
+        pass
+    python = getattr(ctx, "python_executable", None) or sys.executable
+    try:
+        subprocess.Popen(
+            [
+                str(python),
+                "-B",
+                str(script),
+                "--port-file",
+                str(port_file),
+                "--secret-file",
+                str(_media_secret_path(ctx)),
+            ],
+            cwd=str(ctx.data_dir),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+            close_fds=True,
+        )
+    except OSError as exc:
+        raise RuntimeError(_t(lang, "player.no_server", error=str(exc))) from exc
+    for _ in range(50):
+        time.sleep(0.2)
+        try:
+            state = json.loads(port_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        port = int(state.get("port") or 0)
+        if port and _media_alive(port):
+            MEDIA_CACHE["port"] = port
+            return port
+    raise RuntimeError(_t(lang, "player.no_server", error="timeout"))
+
+
+def _sign_media(ctx: PluginContext, port: int, path: Path) -> str:
+    try:
+        secret = _media_secret_path(ctx).read_bytes().strip()
+    except OSError:
+        secret = b""
+    if not secret:
+        # 服务端会自己生成密钥；这里先触发一次，让它落盘
+        _ensure_media_server(ctx, "zh")
+        secret = _media_secret_path(ctx).read_bytes().strip()
+    expires = int(time.time()) + PLAYER_TTL
+    raw = f"{path}|{expires}".encode("utf-8")
+    digest = hmac.new(secret, raw, hashlib.sha256).hexdigest()[:32]
+    packed = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+    return f"{packed}.{digest}"
+
+
+@plugin.action("player")
+def player(ctx: PluginContext, values: dict[str, Any]) -> dict[str, Any]:
+    """给页面返回一个可播放的本地音频地址（带签名，6 小时有效）。"""
+    lang = _lang(values or {}, ctx)
+    ctx.save_config()
+    raw = str(values.get("path") or "").strip()
+    if not raw:
+        port = _ensure_media_server(ctx, lang)
+        return {"ok": True, "server": True, "port": port}
+    path = _as_path(raw)
+    if path is None or not path.is_file():
+        raise ValueError(_t(lang, "player.missing", path=str(path or "")))
+    if path.suffix.lower() not in AUDIO_SUFFIXES:
+        raise ValueError(_t(lang, "player.bad_ext"))
+    size = path.stat().st_size
+    if size > PLAYER_MAX_MB * 1024 * 1024:
+        raise ValueError(_t(lang, "player.too_big", mb=f"{size / 1024 / 1024:.0f}"))
+    port = _ensure_media_server(ctx, lang)
+    token = _sign_media(ctx, port, path)
+    return {
+        "ok": True,
+        "name": path.name,
+        "path": str(path),
+        "size": size,
+        "url": f"http://127.0.0.1:{port}/media?t={urllib.parse.quote(token, safe='')}",
+        "ttl": PLAYER_TTL,
+    }
