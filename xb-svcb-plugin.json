@@ -1,7 +1,7 @@
 {
   "id": "com.xbsvcb.lyrics-resing",
   "name": "改词重唱",
-  "version": "2.3.1",
+  "version": "2.3.2",
   "description": "在翻唱成品上逐行改词、对齐时间轴，再把新词按原旋律唱一遍，可选调用作品对应的模型重唱并混伴奏。自带可视化编辑页（三语、文件浏览、实时进度）。创作者：3X科技 · DeepSeek（AI 协作）。",
   "author": "3X科技 · DeepSeek（AI 协作）",
   "runtime": "hybrid",

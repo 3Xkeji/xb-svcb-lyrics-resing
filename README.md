@@ -160,6 +160,11 @@ xb-svcb-lyrics-resing/
 
 ## 更新记录
 
+**2.3.2**
+
+- 进程自结束：媒体服务空闲自动退出，禁用/关页面时清理后台任务；
+- 插件不会再在后台留下 python 进程。
+
 **2.3.1**
 
 - 修复插件页报错 Cannot set properties of null (setting 'textContent')：播放条元素原本在脚本之后，脚本执行时取不到，已调整到脚本之前。

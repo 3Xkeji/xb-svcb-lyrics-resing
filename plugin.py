@@ -2501,6 +2501,10 @@ def _ensure_media_server(ctx: PluginContext, lang: str) -> int:
                 str(port_file),
                 "--secret-file",
                 str(_media_secret_path(ctx)),
+                "--idle-timeout",
+                "600",
+                "--max-lifetime",
+                "21600",
             ],
             cwd=str(ctx.data_dir),
             stdin=subprocess.DEVNULL,
@@ -2567,3 +2571,83 @@ def player(ctx: PluginContext, values: dict[str, Any]) -> dict[str, Any]:
         "url": f"http://127.0.0.1:{port}/media?t={urllib.parse.quote(token, safe='')}",
         "ttl": PLAYER_TTL,
     }
+
+
+# ------------------------------------------------------------- 进程清理
+
+
+def _kill_pid(pid: int) -> bool:
+    if pid <= 0 or pid == os.getpid():
+        return False
+    try:
+        completed = subprocess.run(
+            [_taskkill_path(), "/PID", str(pid), "/T", "/F"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+            creationflags=_NO_WINDOW,
+        )
+        return completed.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _stop_media_server(ctx: PluginContext) -> list[int]:
+    """结束本地媒体服务，并清掉状态文件。"""
+    killed: list[int] = []
+    try:
+        state = json.loads(_media_state_path(ctx).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        state = {}
+    pid = int((state or {}).get("pid") or 0)
+    if pid and _kill_pid(pid):
+        killed.append(pid)
+    MEDIA_CACHE["port"] = 0
+    try:
+        _media_state_path(ctx).unlink()
+    except OSError:
+        pass
+    return killed
+
+
+@plugin.action("shutdown")
+def shutdown(ctx: PluginContext, values: dict[str, Any]) -> dict[str, Any]:
+    """结束本地媒体服务；顺带结束仍在跑的后台任务。"""
+    killed = _stop_media_server(ctx)
+    job_id, _error = _resolve_job_id("", ctx, "zh")
+    if job_id:
+        data = _read_json(_status_path(ctx, job_id))
+        if str(data.get("state") or "") in ("queued", "running"):
+            pid = int(data.get("pid") or 0)
+            if pid and _pid_alive(pid):
+                if _kill_pid(pid):
+                    killed.append(pid)
+                _merge_status(
+                    _status_path(ctx, job_id),
+                    state="cancelled",
+                    stage="已结束",
+                    message="插件关闭时自动结束。",
+                    finished_at=_now(),
+                )
+    return {"ok": True, "killed": killed}
+
+
+@plugin.on_disable
+def on_disable(ctx: PluginContext) -> None:
+    """禁用插件时结束媒体服务与后台任务。"""
+    try:
+        _stop_media_server(ctx)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        job_id, _error = _resolve_job_id("", ctx, "zh")
+        if job_id:
+            data = _read_json(_status_path(ctx, job_id))
+            if str(data.get("state") or "") in ("queued", "running"):
+                pid = int(data.get("pid") or 0)
+                if pid and _pid_alive(pid):
+                    _kill_pid(pid)
+    except Exception:  # noqa: BLE001
+        pass
